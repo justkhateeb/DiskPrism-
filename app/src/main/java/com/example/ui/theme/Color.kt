@@ -1,68 +1,157 @@
 package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
 
-// Light Precision Paper palette (flat, zero gradients, high contrast)
-val LightBackground = Color(0xFFF8F9FA)
-val LightSurface = Color(0xFFFFFFFF)
-val LightSurfaceVariant = Color(0xFFEFF2F6)
-val LightSurfaceContainer = Color(0xFFF2F4F7)
-val LightOutline = Color(0xFFBAC3D0)
-val LightOutlineVariant = Color(0xFFDCE1E8)
-val LightOnBackground = Color(0xFF101622)
-val LightOnSurfaceVariant = Color(0xFF4F5A6A)
-val LightPrimary = Color(0xFF0D5BD9)
-val LightOnPrimary = Color(0xFFFFFFFF)
-val LightPrimaryContainer = Color(0xFFE3EDFD)
-val LightOnPrimaryContainer = Color(0xFF083A8C)
-val LightSecondary = Color(0xFF0F766E)
-val LightOnSecondary = Color(0xFFFFFFFF)
-val LightSecondaryContainer = Color(0xFFDCF2F0)
-val LightOnSecondaryContainer = Color(0xFF094B46)
-val LightTertiary = Color(0xFFB45309)
-val LightTertiaryContainer = Color(0xFFFEF3C7)
-val LightOnTertiaryContainer = Color(0xFF78350F)
-val LightError = Color(0xFFB91C1C)
-val LightErrorContainer = Color(0xFFFDECEC)
-val LightOnErrorContainer = Color(0xFF7F1D1D)
+data class ThemePaletteSpec(
+  val canvas: Color,
+  val surface: Color,
+  val surfaceVariant: Color,
+  val text: Color,
+  val textSecondary: Color,
+  val accent: Color,
+  val onAccent: Color,
+  val outline: Color,
+  val outlineVariant: Color,
+  val danger: Color,
+  val onDanger: Color,
+  val success: Color,
+  val warning: Color,
+  val isDark: Boolean
+)
 
-// OLED True-Black palette (#000000 canvas, hairline borders, calm accents)
-val OledBackground = Color(0xFF000000)
-val OledSurface = Color(0xFF0B0E14)
-val OledSurfaceVariant = Color(0xFF141922)
-val OledSurfaceContainer = Color(0xFF0F131B)
-val OledOutline = Color(0xFF394353)
-val OledOutlineVariant = Color(0xFF232A36)
-val OledOnBackground = Color(0xFFF1F5F9)
-val OledOnSurfaceVariant = Color(0xFF98A3B3)
-val OledPrimary = Color(0xFF6EA8FE)
-val OledOnPrimary = Color(0xFF031B45)
-val OledPrimaryContainer = Color(0xFF0D2B59)
-val OledOnPrimaryContainer = Color(0xFFD7E7FF)
-val OledSecondary = Color(0xFF5EEAD4)
-val OledOnSecondary = Color(0xFF042F2B)
-val OledSecondaryContainer = Color(0xFF0B3531)
-val OledOnSecondaryContainer = Color(0xFFCCFBF1)
-val OledTertiary = Color(0xFFFBBF24)
-val OledTertiaryContainer = Color(0xFF3B2805)
-val OledOnTertiaryContainer = Color(0xFFFDE68A)
-val OledError = Color(0xFFF87171)
-val OledErrorContainer = Color(0xFF3A1212)
-val OledOnErrorContainer = Color(0xFFFECACA)
+// Exact proposed swatches from DiskPrism Mobile brief
+val PorcelainPalette = ThemePaletteSpec(
+  canvas = Color(0xFFF7F8FA),
+  surface = Color(0xFFFFFFFF),
+  surfaceVariant = Color(0xFFEEF0F4),
+  text = Color(0xFF15171C),
+  textSecondary = Color(0xFF4B5260),
+  accent = Color(0xFF4338CA),
+  onAccent = Color(0xFFFFFFFF),
+  outline = Color(0xFFB5BDC9),
+  outlineVariant = Color(0xFFDCE1E8),
+  danger = Color(0xFFB42318),
+  onDanger = Color(0xFFFFFFFF),
+  success = Color(0xFF067647),
+  warning = Color(0xFF9A5B00),
+  isDark = false
+)
 
-// Flat semantic segment colors (colorblind-safe, no gradients)
-val SegmentDuplicates = Color(0xFFD97706)
-val SegmentLargeFiles = Color(0xFF0D5BD9)
-val SegmentOldFiles = Color(0xFF0F766E)
-val SegmentScreenshots = Color(0xFF6D28D9)
-val SegmentOtherAccessible = Color(0xFF64748B)
-val SegmentSystemUnscanned = Color(0xFF94A3B8)
-val SegmentFreeLight = Color(0xFFE5E9F0)
-val SegmentFreeDark = Color(0xFF1B222C)
+val GraphitePalette = ThemePaletteSpec(
+  canvas = Color(0xFF15171B),
+  surface = Color(0xFF202329),
+  surfaceVariant = Color(0xFF2A2E37),
+  text = Color(0xFFF5F6FA),
+  textSecondary = Color(0xFFB4BAC6),
+  accent = Color(0xFFB4B9FF),
+  onAccent = Color(0xFF15171B),
+  outline = Color(0xFF484E5C),
+  outlineVariant = Color(0xFF323744),
+  danger = Color(0xFFF97066),
+  onDanger = Color(0xFF2B0B09),
+  success = Color(0xFF6CE9A6),
+  warning = Color(0xFFFEC84B),
+  isDark = true
+)
 
-val SegmentDuplicatesDark = Color(0xFFF59E0B)
-val SegmentLargeFilesDark = Color(0xFF60A5FA)
-val SegmentOldFilesDark = Color(0xFF2DD4BF)
-val SegmentScreenshotsDark = Color(0xFFA78BFA)
-val SegmentOtherAccessibleDark = Color(0xFF94A3B8)
-val SegmentSystemUnscannedDark = Color(0xFF475569)
+val OledPalette = ThemePaletteSpec(
+  canvas = Color(0xFF000000),
+  surface = Color(0xFF101012),
+  surfaceVariant = Color(0xFF1C1C20),
+  text = Color(0xFFFFFFFF),
+  textSecondary = Color(0xFFB8BCC6),
+  accent = Color(0xFFBBB5FF),
+  onAccent = Color(0xFF000000),
+  outline = Color(0xFF404048),
+  outlineVariant = Color(0xFF27272E),
+  danger = Color(0xFFFF8080),
+  onDanger = Color(0xFF260000),
+  success = Color(0xFF70E8A8),
+  warning = Color(0xFFFFD166),
+  isDark = true
+)
+
+val ForestPalette = ThemePaletteSpec(
+  canvas = Color(0xFFF2F7F4),
+  surface = Color(0xFFFFFFFF),
+  surfaceVariant = Color(0xFFE4EFE8),
+  text = Color(0xFF122A20),
+  textSecondary = Color(0xFF3E5A4D),
+  accent = Color(0xFF006747),
+  onAccent = Color(0xFFFFFFFF),
+  outline = Color(0xFF9EB5A9),
+  outlineVariant = Color(0xFFCDE0D5),
+  danger = Color(0xFFB42318),
+  onDanger = Color(0xFFFFFFFF),
+  success = Color(0xFF006747),
+  warning = Color(0xFF8C5300),
+  isDark = false
+)
+
+val MidnightPalette = ThemePaletteSpec(
+  canvas = Color(0xFF081526),
+  surface = Color(0xFF12243B),
+  surfaceVariant = Color(0xFF1A314E),
+  text = Color(0xFFEDF5FF),
+  textSecondary = Color(0xFFA9C0DA),
+  accent = Color(0xFF8DCAFF),
+  onAccent = Color(0xFF081526),
+  outline = Color(0xFF355072),
+  outlineVariant = Color(0xFF213854),
+  danger = Color(0xFFFF8A8A),
+  onDanger = Color(0xFF2C0808),
+  success = Color(0xFF6CE9B8),
+  warning = Color(0xFFFFD275),
+  isDark = true
+)
+
+val SandPalette = ThemePaletteSpec(
+  canvas = Color(0xFFFAF6EF),
+  surface = Color(0xFFFFFDF9),
+  surfaceVariant = Color(0xFFF0E8DA),
+  text = Color(0xFF30251B),
+  textSecondary = Color(0xFF625040),
+  accent = Color(0xFF884114),
+  onAccent = Color(0xFFFFFFFF),
+  outline = Color(0xFFC5B49C),
+  outlineVariant = Color(0xFFE2D7C6),
+  danger = Color(0xFFA62218),
+  onDanger = Color(0xFFFFFFFF),
+  success = Color(0xFF1E6A43),
+  warning = Color(0xFF884114),
+  isDark = false
+)
+
+// Consistent category colors across Map, Rings, Legend, Clean, and History
+val CategoryVideoLight = Color(0xFF2E4EA8)
+val CategoryPhotoLight = Color(0xFF5D3FD3)
+val CategoryAudioLight = Color(0xFF0D7377)
+val CategoryDocLight = Color(0xFF8C5300)
+val CategoryArchiveLight = Color(0xFF475569)
+val CategoryDupLight = Color(0xFFB45309)
+
+val CategoryVideoDark = Color(0xFF7CA7FF)
+val CategoryPhotoDark = Color(0xFFB7A2FF)
+val CategoryAudioDark = Color(0xFF5EEAD4)
+val CategoryDocDark = Color(0xFFF5B963)
+val CategoryArchiveDark = Color(0xFF94A3B8)
+val CategoryDupDark = Color(0xFFFBBF24)
+
+object ContrastUtils {
+  fun relativeLuminance(color: Color): Double {
+    fun channel(c: Float): Double {
+      val v = c.toDouble()
+      return if (v <= 0.03928) v / 12.92 else ((v + 0.055) / 1.055).pow(2.4)
+    }
+    return 0.2126 * channel(color.red) + 0.7152 * channel(color.green) + 0.0722 * channel(color.blue)
+  }
+
+  fun contrastRatio(a: Color, b: Color): Double {
+    val l1 = relativeLuminance(a)
+    val l2 = relativeLuminance(b)
+    return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+  }
+}

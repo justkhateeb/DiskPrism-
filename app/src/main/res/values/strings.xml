@@ -2,6 +2,7 @@
     <string name="app_name">DiskPrism</string>
     <string name="brand_maker">NovarqSoft</string>
     <string name="tab_overview">Overview</string>
+    <string name="tab_explore">Explore</string>
     <string name="tab_clean">Clean</string>
     <string name="tab_history">History</string>
     <string name="cd_settings">Open settings</string>

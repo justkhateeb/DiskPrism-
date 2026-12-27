@@ -5,7 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -42,6 +42,7 @@ import com.example.ui.theme.DiskPrismMonoStyle
 @Composable
 fun ReviewPlanSheet(
   plan: ReviewPlan,
+  isReadOnlyReview: Boolean = false,
   onMoveToTrash: () -> Unit,
   onRequestPermanentDelete: () -> Unit,
   onDismiss: () -> Unit
@@ -114,15 +115,19 @@ fun ReviewPlanSheet(
             )
             Button(
               onClick = onMoveToTrash,
+              enabled = !isReadOnlyReview,
               modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp)
+                .heightIn(min = 48.dp)
                 .testTag("confirm_trash_request_button"),
               shape = RoundedCornerShape(8.dp)
             ) {
               Icon(Icons.Outlined.RestoreFromTrash, contentDescription = null)
               Spacer(modifier = Modifier.width(6.dp))
-              Text("Move ${trashItems.size} to Trash")
+              Text(
+                if (isReadOnlyReview) "Disabled in read-only review build"
+                else "Move ${trashItems.size} to Trash"
+              )
             }
           }
         }
@@ -149,16 +154,20 @@ fun ReviewPlanSheet(
             )
             OutlinedButton(
               onClick = onRequestPermanentDelete,
+              enabled = !isReadOnlyReview,
               modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp)
+                .heightIn(min = 48.dp)
                 .testTag("request_permanent_delete_button"),
               shape = RoundedCornerShape(8.dp),
               colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
             ) {
               Icon(Icons.Outlined.DeleteForever, contentDescription = null)
               Spacer(modifier = Modifier.width(6.dp))
-              Text("Delete permanently…")
+              Text(
+                if (isReadOnlyReview) "Disabled in read-only review build"
+                else "Delete permanently…"
+              )
             }
           }
         }

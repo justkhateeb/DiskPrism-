@@ -34,9 +34,12 @@ data class VerifiedPlanResult(
 class CleanupExecutor(
   private val context: Context,
   private val repository: DiskPrismRepository,
-  private val volumeInspector: VolumeInspector
+  private val volumeInspector: VolumeInspector,
+  private val readOnlyMode: Boolean = false
 ) {
   private val resolver: ContentResolver = context.contentResolver
+
+  val isReadOnly: Boolean get() = readOnlyMode
 
   suspend fun recheckPlanBeforeAction(
     plan: ReviewPlan,
@@ -52,19 +55,29 @@ class CleanupExecutor(
         continue
       }
       if (item.retainedCopyUri != null) {
-        val retainedExists = uriReadable(Uri.parse(item.retainedCopyUri))
-        if (!retainedExists) {
+        val retainedUri = Uri.parse(item.retainedCopyUri)
+        val retainedSize = queryCurrentSize(retainedUri)
+        val retainedReadable = uriReadable(retainedUri)
+        if (!retainedReadable || retainedSize == null) {
           skipped.add("${f.displayName}: retained duplicate copy is no longer accessible")
           continue
         }
+        if (f.isSizeKnown && retainedSize >= 0L && retainedSize != f.sizeBytes) {
+          skipped.add("${f.displayName}: retained duplicate copy size changed since scan")
+          continue
+        }
       }
-      val currentSize = queryCurrentSize(Uri.parse(f.uriString))
-      if (currentSize == null) {
+      val meta = queryCurrentMetadata(Uri.parse(f.uriString))
+      if (meta == null) {
         skipped.add("${f.displayName}: file missing or permission revoked")
         continue
       }
-      if (f.isSizeKnown && currentSize != f.sizeBytes) {
+      if (f.isSizeKnown && meta.sizeBytes != f.sizeBytes) {
         skipped.add("${f.displayName}: file size changed since scan — refresh required")
+        continue
+      }
+      if (f.lastModifiedMs > 0L && meta.lastModifiedMs > 0L && (meta.lastModifiedMs / 1000L) != (f.lastModifiedMs / 1000L)) {
+        skipped.add("${f.displayName}: file modified timestamp changed since scan — refresh required")
         continue
       }
       valid.add(item)
@@ -77,6 +90,7 @@ class CleanupExecutor(
     planId: String,
     items: List<ReviewItem>
   ): PendingIntent? = withContext(Dispatchers.IO) {
+    if (readOnlyMode) return@withContext null
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || items.isEmpty()) return@withContext null
     val uris = items.map { Uri.parse(it.file.uriString) }
     val freeBefore = volumeInspector.primaryFreeBytes()
@@ -103,6 +117,7 @@ class CleanupExecutor(
   suspend fun prepareRestoreRequestIntent(
     uris: List<String>
   ): PendingIntent? = withContext(Dispatchers.IO) {
+    if (readOnlyMode) return@withContext null
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || uris.isEmpty()) return@withContext null
     runCatching {
       MediaStore.createTrashRequest(resolver, uris.map { Uri.parse(it) }, false)
@@ -156,6 +171,7 @@ class CleanupExecutor(
     planId: String,
     items: List<ReviewItem>
   ): Int = withContext(Dispatchers.IO) {
+    if (readOnlyMode) return@withContext 0
     if (items.isEmpty()) return@withContext 0
     val freeBefore = volumeInspector.primaryFreeBytes()
     var deletedCount = 0
@@ -244,15 +260,42 @@ class CleanupExecutor(
     }.getOrDefault(false)
   }
 
-  private fun queryCurrentSize(uri: Uri): Long? {
+  private data class CurrentFileMeta(val sizeBytes: Long, val lastModifiedMs: Long)
+
+  private fun queryCurrentMetadata(uri: Uri): CurrentFileMeta? {
+    val isMedia = uri.authority == MediaStore.AUTHORITY
+    val cols = if (isMedia) {
+      arrayOf(OpenableColumns.SIZE, MediaStore.MediaColumns.DATE_MODIFIED)
+    } else {
+      arrayOf(OpenableColumns.SIZE, DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+    }
     return runCatching {
-      resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+      resolver.query(uri, cols, null, null, null)?.use { cursor ->
         if (!cursor.moveToFirst()) return null
-        val idx = cursor.getColumnIndex(OpenableColumns.SIZE)
-        if (idx >= 0 && !cursor.isNull(idx)) cursor.getLong(idx) else -1L
+        val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+        val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else -1L
+        val modMs = if (isMedia) {
+          val idx = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+          if (idx >= 0 && !cursor.isNull(idx)) cursor.getLong(idx) * 1000L else 0L
+        } else {
+          val idx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+          if (idx >= 0 && !cursor.isNull(idx)) cursor.getLong(idx) else 0L
+        }
+        CurrentFileMeta(size, modMs)
       }
-    }.getOrNull()
+    }.getOrElse {
+      runCatching {
+        resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+          if (!cursor.moveToFirst()) return null
+          val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+          val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else -1L
+          CurrentFileMeta(size, 0L)
+        }
+      }.getOrNull()
+    }
   }
+
+  private fun queryCurrentSize(uri: Uri): Long? = queryCurrentMetadata(uri)?.sizeBytes
 
   private fun formatSignedDelta(bytes: Long): String {
     return when {

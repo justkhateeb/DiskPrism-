@@ -268,10 +268,11 @@ fun OfflineFileThumbnail(
   modifier: Modifier = Modifier
 ) {
   val context = LocalContext.current
-  var bitmap by remember(file.uriString) { mutableStateOf<Bitmap?>(null) }
+  val hiddenPreviews = com.example.ui.theme.LocalHiddenPreviews.current
+  var bitmap by remember(file.uriString, hiddenPreviews) { mutableStateOf<Bitmap?>(null) }
 
-  LaunchedEffect(file.uriString) {
-    if (file.isImage || file.isVideo) {
+  LaunchedEffect(file.uriString, hiddenPreviews) {
+    if (!hiddenPreviews && (file.isImage || file.isVideo)) {
       bitmap = withContext(Dispatchers.IO) {
         runCatching {
           context.contentResolver.loadThumbnail(

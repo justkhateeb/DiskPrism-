@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -45,6 +46,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -165,6 +168,18 @@ fun CleanScreen(
         }
       }
 
+      // Free-space goal banner (ranks opportunities without auto-selecting anything)
+      state.goalSummary?.let { goal ->
+        item {
+          FlatInfoBanner(
+            title = if (goal.meetsGoal) "Goal ${state.settings.freeSpaceGoalGb} GB reachable" else "Goal ${state.settings.freeSpaceGoalGb} GB exceeds accessible items",
+            body = goal.message,
+            accentColor = if (goal.meetsGoal) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.tertiary,
+            containerColor = MaterialTheme.colorScheme.surfaceVariant
+          )
+        }
+      }
+
       if (result.findings.isEmpty()) {
         item {
           FlatSectionCard {
@@ -258,10 +273,11 @@ fun CleanScreen(
               }
               OutlinedButton(
                 onClick = onClearCache,
-                modifier = Modifier.height(48.dp),
+                enabled = !state.isReadOnlyReview,
+                modifier = Modifier.heightIn(min = 48.dp),
                 shape = RoundedCornerShape(8.dp)
               ) {
-                Text("Clear")
+                Text(if (state.isReadOnlyReview) "Read-only" else "Clear")
               }
             }
           }
@@ -304,7 +320,7 @@ fun CleanScreen(
           Button(
             onClick = onOpenReview,
             modifier = Modifier
-              .height(48.dp)
+              .heightIn(min = 48.dp)
               .testTag("open_review_button"),
             shape = RoundedCornerShape(10.dp)
           ) {
@@ -574,13 +590,29 @@ fun GroupDetailSheet(
                 if (isExactDup) {
                   RadioButton(
                     selected = isRetained,
-                    onClick = { onSetRetained(file.uriString) }
+                    onClick = { onSetRetained(file.uriString) },
+                    modifier = Modifier.semantics {
+                      contentDescription = "Keep ${file.displayName}"
+                    }
+                  )
+                  Text(
+                    text = "Keep",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                   )
                 }
                 Checkbox(
                   checked = isSelected,
                   enabled = !isRetained && !isProtected && (file.supportsTrash || file.isWritable),
-                  onCheckedChange = { onToggleSelect(file) }
+                  onCheckedChange = { onToggleSelect(file) },
+                  modifier = Modifier.semantics {
+                    contentDescription = "Select ${file.displayName} for review"
+                  }
+                )
+                Text(
+                  text = "Review",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
               }
             }

@@ -2,16 +2,48 @@ package com.example.core.model
 
 import androidx.compose.runtime.Immutable
 
-enum class ThemeMode(val label: String) {
-  SYSTEM("System"),
-  LIGHT("Light"),
-  OLED_DARK("OLED dark")
+enum class ThemeMode(
+  val label: String,
+  val isSystem: Boolean = false
+) {
+  SYSTEM("Follow system", isSystem = true),
+  PORCELAIN("Porcelain"),
+  GRAPHITE("Graphite"),
+  OLED("OLED"),
+  FOREST("Forest"),
+  MIDNIGHT("Midnight"),
+  SAND("Sand")
 }
 
 enum class AppTab(val route: String) {
   OVERVIEW("overview"),
+  EXPLORE("explore"),
   CLEAN("clean"),
   HISTORY("history")
+}
+
+enum class ExploreView(val label: String) {
+  MAP("Map"),
+  RINGS("Rings"),
+  LIST("List")
+}
+
+enum class HistoryView(val label: String) {
+  RECEIPTS("Receipts"),
+  GROWTH("Growth"),
+  TIMELINE("Timeline")
+}
+
+enum class MapGrouping(val label: String) {
+  FOLDER("Folder"),
+  TYPE("Type"),
+  AGE("Age")
+}
+
+enum class ScanMode(val label: String, val subtitle: String) {
+  QUICK("Quick scan", "Metadata only — fast size, age, and folder indexing"),
+  DEEP("Deep scan", "Full-stream BLAKE3 & byte-for-byte duplicate verification"),
+  CUSTOM("Custom scan", "Choose specific folders, categories, and thresholds")
 }
 
 enum class ScanScopeType(val label: String) {
@@ -74,10 +106,10 @@ enum class CleanCategory(
 }
 
 enum class SortOption(val label: String) {
-  SIZE_DESC("Largest first"),
-  SIZE_ASC("Smallest first"),
-  NAME_ASC("Name A–Z"),
-  MODIFIED_OLDEST("Oldest first")
+  SIZE_DESC("Size"),
+  NAME_ASC("Name"),
+  MODIFIED_OLDEST("Date"),
+  DUPLICATE_COUNT("Duplicates")
 }
 
 @Immutable
@@ -107,6 +139,8 @@ data class ScannedFile(
   val isSizeKnown: Boolean,
   val lastModifiedMs: Long,
   val durationMs: Long = 0L,
+  val widthPx: Int = 0,
+  val heightPx: Int = 0,
   val providerAuthority: String,
   val isMediaStore: Boolean,
   val isWritable: Boolean,
@@ -116,11 +150,14 @@ data class ScannedFile(
   val sampleSignature: String? = null,
   val dHash: Long? = null,
   val isByteVerifiedDuplicate: Boolean = false,
-  val mediaTypeBucket: MediaTypeBucket = MediaTypeBucket.OTHER
+  val mediaTypeBucket: MediaTypeBucket = MediaTypeBucket.OTHER,
+  val duplicateGroupSize: Int = 1,
+  val dateSourceLabel: String = "Modified"
 ) {
   val isVideo: Boolean get() = mimeType.startsWith("video/")
   val isImage: Boolean get() = mimeType.startsWith("image/")
   val isAudio: Boolean get() = mimeType.startsWith("audio/")
+  val isPdf: Boolean get() = displayName.endsWith(".pdf", ignoreCase = true) || mimeType == "application/pdf"
   val isApk: Boolean get() = displayName.endsWith(".apk", ignoreCase = true) ||
     mimeType == "application/vnd.android.package-archive"
   val isArchive: Boolean get() {
@@ -135,10 +172,19 @@ data class ScannedFile(
     return f.contains("whatsapp") || f.contains("telegram") || f.contains("signal") || f.contains("messages")
   }
   val isDownload: Boolean get() = relativeFolder.contains("download", ignoreCase = true)
+  val bytesPerMinute: Long get() = if (durationMs >= 1_000L && sizeBytes > 0L) {
+    (sizeBytes * 60_000L) / durationMs
+  } else 0L
+  val resolutionLabel: String get() = if (widthPx > 0 && heightPx > 0) "${widthPx}×${heightPx}" else ""
 }
 
-enum class MediaTypeBucket {
-  IMAGE, VIDEO, AUDIO, DOCUMENT, ARCHIVE_APK, OTHER
+enum class MediaTypeBucket(val label: String) {
+  IMAGE("Photos"),
+  VIDEO("Videos"),
+  AUDIO("Audio"),
+  DOCUMENT("Documents"),
+  ARCHIVE_APK("APKs & archives"),
+  OTHER("Other")
 }
 
 @Immutable
@@ -151,6 +197,7 @@ data class SkippedItem(
 data class ScanProgress(
   val isActive: Boolean = false,
   val isPaused: Boolean = false,
+  val scanMode: ScanMode = ScanMode.DEEP,
   val scopeLabel: String = "No scope selected",
   val stage: ScanStage = ScanStage.IDLE,
   val filesExamined: Int = 0,
@@ -202,6 +249,9 @@ data class TreemapNode(
   val sizeBytes: Long,
   val fileCount: Int,
   val isDirectory: Boolean,
+  val bucket: MediaTypeBucket = MediaTypeBucket.OTHER,
+  val isOtherRollup: Boolean = false,
+  val sampleUri: String? = null,
   val children: List<TreemapNode> = emptyList()
 )
 
@@ -225,6 +275,8 @@ data class ReviewPlan(
   val trashItems: List<ReviewItem> get() = items.filter { it.isTrashEligible }
   val permanentOnlyItems: List<ReviewItem> get() = items.filter { !it.isTrashEligible && it.isPermanentDeleteEligible }
   val reviewOnlyItems: List<ReviewItem> get() = items.filter { !it.isTrashEligible && !it.isPermanentDeleteEligible }
+  val potentialEventualSavingsBytes: Long get() = totalBytes
+  val expectedImmediateFreeBytes: Long get() = permanentOnlyItems.distinctBy { it.file.canonicalId }.sumOf { it.file.sizeBytes }
 }
 
 enum class HistoryOutcome(val label: String) {
@@ -270,12 +322,25 @@ data class PermissionState(
 )
 
 @Immutable
+data class SavedReviewRule(
+  val id: String,
+  val title: String,
+  val queryText: String,
+  val minSizeMb: Int = 0,
+  val minAgeDays: Int = 0,
+  val cadenceLabel: String = "Monthly review"
+)
+
+@Immutable
 data class AppSettings(
   val themeMode: ThemeMode = ThemeMode.SYSTEM,
   val reducedMotion: Boolean = false,
+  val hapticsEnabled: Boolean = true,
+  val hiddenPreviews: Boolean = false,
   val largeFileThresholdMb: Int = 100,
   val oldFileAgeDays: Int = 90,
   val enableSimilarPhotos: Boolean = true,
+  val freeSpaceGoalGb: Int = 5,
   val protectedFolders: List<String> = emptyList(),
   val excludedExtensions: List<String> = emptyList()
 )
@@ -300,14 +365,97 @@ data class EngineBackendInfo(
 )
 
 @Immutable
+data class ScanSnapshot(
+  val id: String,
+  val timestampMs: Long,
+  val scopeSignature: String,
+  val scopeLabel: String,
+  val totalAccessibleBytes: Long,
+  val fileCount: Int,
+  val bytesByBucket: Map<String, Long>,
+  val folderBytes: Map<String, Long>,
+  val activeVolumeIds: Set<String>
+)
+
+@Immutable
+data class GrowthDeltaRow(
+  val label: String,
+  val addedBytes: Long,
+  val removedBytes: Long,
+  val netBytes: Long,
+  val isScopeChangeWarning: Boolean = false,
+  val note: String = ""
+)
+
+@Immutable
+data class GrowthReport(
+  val olderScanMs: Long,
+  val newerScanMs: Long,
+  val summarySentence: String,
+  val rows: List<GrowthDeltaRow>,
+  val scopeChanged: Boolean,
+  val scopeWarning: String? = null,
+  val forecastSentence: String? = null
+)
+
+@Immutable
+data class TimelineMonthCell(
+  val year: Int,
+  val month: Int, // 1..12, or 0 for Unknown dates
+  val label: String,
+  val totalBytes: Long,
+  val fileCount: Int,
+  val usesCaptureDate: Boolean,
+  val topFiles: List<ScannedFile>
+)
+
+@Immutable
+data class SearchFilterChip(
+  val id: String,
+  val label: String,
+  val kind: SearchChipKind,
+  val valueText: String
+)
+
+enum class SearchChipKind {
+  MEDIA_TYPE,
+  MIN_SIZE_BYTES,
+  MIN_AGE_DAYS,
+  DUPLICATES_ONLY,
+  FOLDER_CONTAINS,
+  SCREENSHOTS_ONLY,
+  KEYWORD
+}
+
+@Immutable
+data class ParsedSearchQuery(
+  val rawQuery: String,
+  val chips: List<SearchFilterChip>,
+  val unrecognizedTokens: List<String> = emptyList()
+)
+
+@Immutable
+data class FreeSpaceGoalSummary(
+  val goalBytes: Long,
+  val availableReviewBytes: Long,
+  val confirmedDuplicateBytes: Long,
+  val meetsGoal: Boolean,
+  val message: String,
+  val rankedSuggestions: List<FindingGroup>
+)
+
+@Immutable
 data class ScanResultSummary(
   val lastScanMs: Long,
   val scopeLabel: String,
+  val scopeSignature: String = scopeLabel,
+  val scanMode: ScanMode = ScanMode.DEEP,
   val scannedFileCount: Int,
   val totalAccessibleBytes: Long,
   val skippedCount: Int,
   val aliasDeduplicatedCount: Int,
   val confirmedDuplicateSavingsBytes: Long,
+  val distinctFiles: List<ScannedFile> = emptyList(),
   val findings: List<FindingGroup>,
   val breakdown: StorageBreakdown,
   val rootTreemap: TreemapNode,

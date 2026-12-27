@@ -8,16 +8,23 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
+val isReadOnlyReviewBuild: Boolean =
+  providers.gradleProperty("readOnlyReview").orNull?.toBooleanStrictOrNull() == true
+
 android {
   namespace = "com.example"
   compileSdk { version = release(37) { minorApiLevel = 0 } }
 
   defaultConfig {
     applicationId = "com.novarqsoft.diskprism"
+    if (isReadOnlyReviewBuild) {
+      applicationIdSuffix = ".review"
+    }
     minSdk = 30
     targetSdk = 37
     versionCode = 1
-    versionName = "0.1.0-alpha"
+    versionName = if (isReadOnlyReviewBuild) "0.1.0-review" else "0.1.0-alpha"
+    buildConfigField("boolean", "READ_ONLY_REVIEW", isReadOnlyReviewBuild.toString())
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

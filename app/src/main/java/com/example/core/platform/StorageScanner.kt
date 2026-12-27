@@ -78,6 +78,7 @@ class StorageScanner(
     safTreeUris: List<Uri>,
     safFileUris: List<Uri>,
     settings: AppSettings,
+    scanMode: com.example.core.model.ScanMode = com.example.core.model.ScanMode.DEEP,
     onProgress: (ScanProgress) -> Unit
   ): ScanResultSummary = withContext(Dispatchers.IO) {
     val startMs = System.currentTimeMillis()
@@ -93,6 +94,11 @@ class StorageScanner(
     if (safTreeUris.isNotEmpty()) scopeParts.add("${safTreeUris.size} folder(s)")
     if (safFileUris.isNotEmpty()) scopeParts.add("${safFileUris.size} file(s)")
     val scopeLabel = scopeParts.ifEmpty { listOf("No granted scope") }.joinToString(" + ")
+    val scopeSignature = (
+      listOf("ms:$includeMediaStore:${permissionState.mediaAccess.name}") +
+        safTreeUris.map { "t:$it" }.sorted() +
+        safFileUris.map { "f:$it" }.sorted()
+      ).joinToString(",")
 
     val rawDiscovered = mutableListOf<ScannedFile>()
 
@@ -207,164 +213,166 @@ class StorageScanner(
       val knownFiles = deduped.toMutableList()
       completedStages.add("Resolved provider aliases (${deduped.size} distinct items)")
 
-      // 5. Group by known non-zero size for duplicate candidate filtering
-      emitProgress(ScanStage.SIZE_GROUPING, totalFiles = knownFiles.size)
-      val sizeCandidates = knownFiles.withIndex()
-        .filter { (_, f) -> f.isSizeKnown && f.sizeBytes > 0L && !f.isVirtualOrRemote }
-        .groupBy { it.value.sizeBytes }
-        .values
-        .filter { it.size >= 2 }
+      if (scanMode != com.example.core.model.ScanMode.QUICK) {
+        // 5. Group by known non-zero size for duplicate candidate filtering
+        emitProgress(ScanStage.SIZE_GROUPING, totalFiles = knownFiles.size)
+        val sizeCandidates = knownFiles.withIndex()
+          .filter { (_, f) -> f.isSizeKnown && f.sizeBytes > 0L && !f.isVirtualOrRemote }
+          .groupBy { it.value.sizeBytes }
+          .values
+          .filter { it.size >= 2 }
 
-      val candidateCount = sizeCandidates.sumOf { it.size }
-      completedStages.add("Found $candidateCount size-matched duplicate candidates")
+        val candidateCount = sizeCandidates.sumOf { it.size }
+        completedStages.add("Found $candidateCount size-matched duplicate candidates")
 
-      // Load local Room cache to avoid re-hashing unchanged files
-      val cachedIndex = repository.getCachedIndex()
+        val cachedIndex = repository.getCachedIndex()
 
-      // 6. Sampled prefix/mid/tail pre-filter for large files (> 16 KB)
-      emitProgress(ScanStage.SAMPLE_FILTERING, totalFiles = candidateCount, partialReady = true)
-      val sampleGroups = mutableListOf<List<IndexedValue<ScannedFile>>>()
-      val sampleBuffer = ByteArray(4096)
+        // 6. Sampled prefix/mid/tail pre-filter for large files (> 16 KB)
+        emitProgress(ScanStage.SAMPLE_FILTERING, totalFiles = candidateCount, partialReady = true)
+        val sampleGroups = mutableListOf<List<IndexedValue<ScannedFile>>>()
+        val sampleBuffer = ByteArray(4096)
 
-      for (group in sizeCandidates) {
-        awaitIfPaused()
-        if (group.first().value.sizeBytes <= 16_384L) {
-          sampleGroups.add(group)
-          continue
-        }
-        val sampledMap = LinkedHashMap<String, MutableList<IndexedValue<ScannedFile>>>()
-        for (entry in group) {
+        for (group in sizeCandidates) {
           awaitIfPaused()
-          val sig = runCatching { computeSampleSignature(entry.value, sampleBuffer) }.getOrNull()
-          if (sig == null) {
-            // Non-seekable or unreadable during sample: defer to full streaming hash
-            sampledMap.getOrPut("FULL_STREAM_FALLBACK") { mutableListOf() }.add(entry)
-          } else {
-            sampledMap.getOrPut(sig) { mutableListOf() }.add(entry)
+          if (group.first().value.sizeBytes <= 16_384L) {
+            sampleGroups.add(group)
+            continue
           }
-        }
-        sampledMap.values.filter { it.size >= 2 }.forEach { sampleGroups.add(it) }
-      }
-
-      // 7. Full-stream BLAKE3 hashing of candidates with thermal-aware bounded concurrency
-      val hashCandidates = sampleGroups.flatten()
-      val hashTotalBytes = hashCandidates.sumOf { it.value.sizeBytes }
-      val maxReaders = if (isThermallyThrottled()) 1 else 2
-      val semaphore = Semaphore(maxReaders)
-      emitProgress(
-        ScanStage.HASHING_BLAKE3,
-        totalFiles = hashCandidates.size,
-        totalBytes = hashTotalBytes,
-        readers = maxReaders,
-        partialReady = true
-      )
-
-      val reusableHasher = ThreadLocal.withInitial { Blake3Hasher() }
-      val reusableBuffer = ThreadLocal.withInitial { ByteArray(64 * 1024) }
-
-      for (entry in hashCandidates) {
-        awaitIfPaused()
-        val f = entry.value
-        val cached = cachedIndex[f.canonicalId]
-        val hashHex: String? = if (
-          cached?.blake3Hex != null &&
-          cached.sizeBytes == f.sizeBytes &&
-          cached.lastModifiedMs == f.lastModifiedMs &&
-          f.lastModifiedMs > 0L
-        ) {
-          cached.blake3Hex
-        } else {
-          semaphore.withPermit {
-            runCatching {
-              hashUriFullStream(
-                uri = Uri.parse(f.uriString),
-                hasher = reusableHasher.get()!!,
-                buffer = reusableBuffer.get()!!,
-                onBytes = { read -> bytesRead.addAndGet(read.toLong()) }
-              )
-            }.onFailure { err ->
-              if (err is CancellationException) throw err
-              recordSkip(f.displayName, "Unreadable stream: ${err.javaClass.simpleName}")
-            }.getOrNull()
+          val sampledMap = LinkedHashMap<String, MutableList<IndexedValue<ScannedFile>>>()
+          for (entry in group) {
+            awaitIfPaused()
+            val sig = runCatching { computeSampleSignature(entry.value, sampleBuffer) }.getOrNull()
+            if (sig == null) {
+              sampledMap.getOrPut("FULL_STREAM_FALLBACK") { mutableListOf() }.add(entry)
+            } else {
+              sampledMap.getOrPut(sig) { mutableListOf() }.add(entry)
+            }
           }
+          sampledMap.values.filter { it.size >= 2 }.forEach { sampleGroups.add(it) }
         }
-        if (hashHex != null) {
-          knownFiles[entry.index] = f.copy(blake3Hex = hashHex)
-        }
+
+        // 7. Full-stream BLAKE3 hashing of candidates with thermal-aware bounded concurrency
+        val hashCandidates = sampleGroups.flatten()
+        val hashTotalBytes = hashCandidates.sumOf { it.value.sizeBytes }
+        val maxReaders = if (isThermallyThrottled()) 1 else 2
+        val semaphore = Semaphore(maxReaders)
         emitProgress(
           ScanStage.HASHING_BLAKE3,
           totalFiles = hashCandidates.size,
           totalBytes = hashTotalBytes,
-          readers = if (isThermallyThrottled()) 1 else 2,
+          readers = maxReaders,
           partialReady = true
         )
-      }
 
-      // 8. Byte-for-byte verification against retained copy for every hash-matched group
-      val hashGroups = knownFiles.withIndex()
-        .filter { (_, f) -> f.blake3Hex != null && f.isSizeKnown && f.sizeBytes > 0L }
-        .groupBy { it.value.sizeBytes to it.value.blake3Hex!! }
-        .values
-        .filter { it.size >= 2 }
+        val reusableHasher = ThreadLocal.withInitial { Blake3Hasher() }
+        val reusableBuffer = ThreadLocal.withInitial { ByteArray(64 * 1024) }
 
-      for (group in hashGroups) {
-        awaitIfPaused()
-        val retained = DiskPrismAnalyzer.pickRetainedCopy(
-          group.map { it.value },
-          settings.protectedFolders
-        )
-        val retainedUri = Uri.parse(retained.uriString)
-        val verifiedIndices = mutableListOf<Int>()
-        for (entry in group) {
-          awaitIfPaused()
-          if (entry.value.uriString == retained.uriString) {
-            verifiedIndices.add(entry.index)
-            continue
-          }
-          val identical = runCatching {
-            compareStreamsByteForByte(retainedUri, Uri.parse(entry.value.uriString))
-          }.getOrDefault(false)
-          if (identical) {
-            verifiedIndices.add(entry.index)
-          } else {
-            recordSkip(entry.value.displayName, "Byte verification mismatch or file changed during scan")
-          }
-        }
-        if (verifiedIndices.size >= 2) {
-          for (idx in verifiedIndices) {
-            knownFiles[idx] = knownFiles[idx].copy(isByteVerifiedDuplicate = true)
-          }
-        }
-      }
-      completedStages.add("Verified ${hashGroups.size} exact duplicate candidate group(s)")
-
-      // 9. Optional local perceptual dHash for similar photos (capped to keep offline scan fast)
-      if (settings.enableSimilarPhotos) {
-        emitProgress(ScanStage.SIMILAR_PHOTOS, totalFiles = knownFiles.size, partialReady = true)
-        val imagesToHash = knownFiles.withIndex()
-          .filter { (_, f) -> f.isImage && f.isSizeKnown && f.sizeBytes > 0L && !f.isVirtualOrRemote }
-          .take(250)
-        for (entry in imagesToHash) {
+        for (entry in hashCandidates) {
           awaitIfPaused()
           val f = entry.value
           val cached = cachedIndex[f.canonicalId]
-          val dHash = if (
-            cached?.dHash != null &&
+          val hashHex: String? = if (
+            cached?.blake3Hex != null &&
             cached.sizeBytes == f.sizeBytes &&
-            cached.lastModifiedMs == f.lastModifiedMs
+            cached.lastModifiedMs == f.lastModifiedMs &&
+            f.lastModifiedMs > 0L
           ) {
-            cached.dHash
+            cached.blake3Hex
           } else {
-            runCatching { computeImageDHash(Uri.parse(f.uriString)) }.getOrNull()
+            semaphore.withPermit {
+              runCatching {
+                hashUriFullStream(
+                  uri = Uri.parse(f.uriString),
+                  hasher = reusableHasher.get()!!,
+                  buffer = reusableBuffer.get()!!,
+                  onBytes = { read -> bytesRead.addAndGet(read.toLong()) }
+                )
+              }.onFailure { err ->
+                if (err is CancellationException) throw err
+                recordSkip(f.displayName, "Unreadable stream: ${err.javaClass.simpleName}")
+              }.getOrNull()
+            }
           }
-          if (dHash != null) {
-            knownFiles[entry.index] = f.copy(dHash = dHash)
+          if (hashHex != null) {
+            knownFiles[entry.index] = f.copy(blake3Hex = hashHex)
+          }
+          emitProgress(
+            ScanStage.HASHING_BLAKE3,
+            totalFiles = hashCandidates.size,
+            totalBytes = hashTotalBytes,
+            readers = if (isThermallyThrottled()) 1 else 2,
+            partialReady = true
+          )
+        }
+
+        // 8. Byte-for-byte verification against retained copy for every hash-matched group
+        val hashGroups = knownFiles.withIndex()
+          .filter { (_, f) -> f.blake3Hex != null && f.isSizeKnown && f.sizeBytes > 0L }
+          .groupBy { it.value.sizeBytes to it.value.blake3Hex!! }
+          .values
+          .filter { it.size >= 2 }
+
+        for (group in hashGroups) {
+          awaitIfPaused()
+          val retained = DiskPrismAnalyzer.pickRetainedCopy(
+            group.map { it.value },
+            settings.protectedFolders
+          )
+          val retainedUri = Uri.parse(retained.uriString)
+          val verifiedIndices = mutableListOf<Int>()
+          for (entry in group) {
+            awaitIfPaused()
+            if (entry.value.uriString == retained.uriString) {
+              verifiedIndices.add(entry.index)
+              continue
+            }
+            val identical = runCatching {
+              compareStreamsByteForByte(retainedUri, Uri.parse(entry.value.uriString))
+            }.getOrDefault(false)
+            if (identical) {
+              verifiedIndices.add(entry.index)
+            } else {
+              recordSkip(entry.value.displayName, "Byte verification mismatch or file changed during scan")
+            }
+          }
+          if (verifiedIndices.size >= 2) {
+            for (idx in verifiedIndices) {
+              knownFiles[idx] = knownFiles[idx].copy(isByteVerifiedDuplicate = true)
+            }
           }
         }
-        completedStages.add("Computed perceptual hashes for ${imagesToHash.size} photo(s)")
+        completedStages.add("Verified ${hashGroups.size} exact duplicate candidate group(s)")
+
+        // 9. Optional local perceptual dHash for similar photos
+        if (settings.enableSimilarPhotos) {
+          emitProgress(ScanStage.SIMILAR_PHOTOS, totalFiles = knownFiles.size, partialReady = true)
+          val imagesToHash = knownFiles.withIndex()
+            .filter { (_, f) -> f.isImage && f.isSizeKnown && f.sizeBytes > 0L && !f.isVirtualOrRemote }
+            .take(250)
+          for (entry in imagesToHash) {
+            awaitIfPaused()
+            val f = entry.value
+            val cached = cachedIndex[f.canonicalId]
+            val dHash = if (
+              cached?.dHash != null &&
+              cached.sizeBytes == f.sizeBytes &&
+              cached.lastModifiedMs == f.lastModifiedMs
+            ) {
+              cached.dHash
+            } else {
+              runCatching { computeImageDHash(Uri.parse(f.uriString)) }.getOrNull()
+            }
+            if (dHash != null) {
+              knownFiles[entry.index] = f.copy(dHash = dHash)
+            }
+          }
+          completedStages.add("Computed perceptual hashes for ${imagesToHash.size} photo(s)")
+        }
+      } else {
+        completedStages.add("Quick scan complete — metadata indexed (run Deep scan to verify exact duplicates)")
       }
 
-      // 10. Rank findings and persist metadata index locally
+      // 10. Rank findings and persist metadata index + snapshot locally
       emitProgress(ScanStage.RANKING, totalFiles = knownFiles.size, partialReady = true)
       val appCacheBytes = volumeInspector.diskPrismCacheBytes()
       val summary = DiskPrismAnalyzer.buildSummary(
@@ -372,7 +380,15 @@ class StorageScanner(
         scopeLabel = scopeLabel,
         skippedCount = skippedCount.get(),
         settings = settings,
-        appCacheBytes = appCacheBytes
+        appCacheBytes = appCacheBytes,
+        scanMode = scanMode,
+        scopeSignature = scopeSignature
+      )
+      repository.appendSnapshot(
+        DiskPrismAnalyzer.toSnapshot(
+          summary = summary,
+          volumeIds = volumeInspector.inspectVolumes().map { it.id }.toSet()
+        )
       )
 
       val nowMs = System.currentTimeMillis()

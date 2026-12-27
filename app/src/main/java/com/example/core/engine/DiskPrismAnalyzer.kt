@@ -4,7 +4,12 @@ import com.example.core.model.AppSettings
 import com.example.core.model.BenchmarkResult
 import com.example.core.model.CleanCategory
 import com.example.core.model.FindingGroup
+import com.example.core.model.FreeSpaceGoalSummary
+import com.example.core.model.MapGrouping
+import com.example.core.model.MediaTypeBucket
+import com.example.core.model.ScanMode
 import com.example.core.model.ScanResultSummary
+import com.example.core.model.ScanSnapshot
 import com.example.core.model.ScannedFile
 import com.example.core.model.StorageBreakdown
 import com.example.core.model.TreemapNode
@@ -12,15 +17,11 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.max
 
 /**
- * Pure deterministic grouping, single-count accounting, treemap builder, and synthetic
- * benchmark runner mirroring the portable Rust crate (`rust/diskprism_core`).
+ * Pure deterministic grouping, single-count accounting, treemap builder (Folder/Type/Age with Other rollup),
+ * free-space goal ranking, and synthetic benchmark runner.
  */
 object DiskPrismAnalyzer {
 
-  /**
-   * Deduplicates overlapping provider URIs by canonical physical identity.
-   * Prefers MediaStore entries that support recoverable Trash over read-only/duplicate aliases.
-   */
   fun deduplicateAliases(files: List<ScannedFile>): Pair<List<ScannedFile>, Int> {
     val chosen = LinkedHashMap<String, ScannedFile>(files.size)
     var aliasesRemoved = 0
@@ -30,7 +31,6 @@ object DiskPrismAnalyzer {
         chosen[file.canonicalId] = file
       } else {
         aliasesRemoved += 1
-        // Prefer trash-supported MediaStore or writable entry as the canonical handle
         val replace = (!existing.supportsTrash && file.supportsTrash) ||
           (!existing.isWritable && file.isWritable && existing.supportsTrash == file.supportsTrash)
         if (replace) {
@@ -41,12 +41,6 @@ object DiskPrismAnalyzer {
     return chosen.values.toList() to aliasesRemoved
   }
 
-  /**
-   * Picks the best retained copy in an exact duplicate group:
-   * 1. Any file inside a user-protected folder
-   * 2. MediaStore / DCIM / Pictures original over Download/Messaging copy
-   * 3. Oldest modification timestamp (likely original)
-   */
   fun pickRetainedCopy(
     items: List<ScannedFile>,
     protectedFolders: List<String>
@@ -82,12 +76,6 @@ object DiskPrismAnalyzer {
     }
   }
 
-  /**
-   * Builds ranked findings with strict single-count accounting:
-   * - For N distinct identical files of size S, potential duplicate savings = (N - 1) * S.
-   * - Each physical item is counted at most once in confirmed duplicate savings.
-   * - Exploratory review categories are tracked strictly separately from confirmed reclaimable bytes.
-   */
   fun buildSummary(
     rawFiles: List<ScannedFile>,
     scopeLabel: String,
@@ -95,14 +83,17 @@ object DiskPrismAnalyzer {
     settings: AppSettings,
     appCacheBytes: Long,
     nowMs: Long = System.currentTimeMillis(),
-    wasInterrupted: Boolean = false
+    wasInterrupted: Boolean = false,
+    scanMode: ScanMode = ScanMode.DEEP,
+    scopeSignature: String = scopeLabel
   ): ScanResultSummary {
-    val (uniqueFiles, aliasDeduplicatedCount) = deduplicateAliases(rawFiles)
+    val (deduped, aliasDeduplicatedCount) = deduplicateAliases(rawFiles)
+    val dupSizeLookup = HashMap<String, Int>()
     val findings = mutableListOf<FindingGroup>()
     val claimedAsDuplicateRemovable = mutableSetOf<String>()
 
-    // 1. Exact duplicates (strictly: known size > 0, non-virtual, non-null BLAKE3, byte-verified)
-    val eligibleForDup = uniqueFiles.filter {
+    // 1. Exact duplicates (Deep/Custom with full-stream BLAKE3 + byte compare)
+    val eligibleForDup = deduped.filter {
       it.isSizeKnown &&
         it.sizeBytes > 0L &&
         !it.isVirtualOrRemote &&
@@ -121,6 +112,7 @@ object DiskPrismAnalyzer {
         val retained = pickRetainedCopy(group, settings.protectedFolders)
         val distinctSavings = group.first().sizeBytes * (group.size - 1)
         confirmedDuplicateBytes += distinctSavings
+        group.forEach { dupSizeLookup[it.canonicalId] = group.size }
         group.filter { it.canonicalId != retained.canonicalId }
           .forEach { claimedAsDuplicateRemovable.add(it.canonicalId) }
 
@@ -144,7 +136,13 @@ object DiskPrismAnalyzer {
         )
       }
 
-    // 2. Large files & recordings (exploratory, never double-counted with confirmed dup savings)
+    // Annotate distinctFiles with their exact duplicate group size for List sorting & search
+    val uniqueFiles = deduped.map { f ->
+      val gSize = dupSizeLookup[f.canonicalId] ?: 1
+      if (gSize > 1) f.copy(duplicateGroupSize = gSize) else f
+    }
+
+    // 2. Large files & recordings (single-counted across exploratory categories)
     val largeThresholdBytes = settings.largeFileThresholdMb.toLong() * 1_000_000L
     val largeFiles = uniqueFiles.filter {
       it.isSizeKnown &&
@@ -168,7 +166,7 @@ object DiskPrismAnalyzer {
       )
     }
 
-    // 3. Old downloads, APKs & archives
+    // 3. Old downloads, APKs, archives & PDFs (items already counted in largeFiles are NOT double-counted in breakdown)
     val ageCutoffMs = nowMs - TimeUnit.DAYS.toMillis(settings.oldFileAgeDays.toLong())
     val claimedExploratory = largeFiles.map { it.canonicalId }.toSet()
     val oldDownloadsAndPackages = uniqueFiles.filter {
@@ -177,7 +175,7 @@ object DiskPrismAnalyzer {
         it.canonicalId !in claimedAsDuplicateRemovable &&
         !isExcludedExtension(it, settings.excludedExtensions) &&
         it.lastModifiedMs in 1..ageCutoffMs &&
-        (it.isDownload || it.isApk || it.isArchive)
+        (it.isDownload || it.isApk || it.isArchive || it.isPdf)
     }.sortedByDescending { it.sizeBytes }
 
     val oldFilesBytes = oldDownloadsAndPackages
@@ -189,7 +187,7 @@ object DiskPrismAnalyzer {
         FindingGroup(
           id = "old_downloads",
           category = CleanCategory.OLD_DOWNLOADS_AND_INSTALLERS,
-          title = "${oldDownloadsAndPackages.size} older download, APK & archive item${if (oldDownloadsAndPackages.size == 1) "" else "s"}",
+          title = "${oldDownloadsAndPackages.size} older download, APK, PDF & archive item${if (oldDownloadsAndPackages.size == 1) "" else "s"}",
           reason = "Older than ${settings.oldFileAgeDays} days. Age and extension are review signals only — backups and installers are never assumed obsolete.",
           items = oldDownloadsAndPackages,
           potentialSavingsBytes = 0L,
@@ -227,7 +225,7 @@ object DiskPrismAnalyzer {
       )
     }
 
-    // 5. Optional similar photos (perceptual hash, strictly separate from exact duplicates)
+    // 5. Optional similar photos (perceptual dHash, separate from exact duplicates)
     var similarPhotoBytes = 0L
     if (settings.enableSimilarPhotos) {
       val photosWithHash = uniqueFiles.filter {
@@ -247,10 +245,8 @@ object DiskPrismAnalyzer {
         for (j in i + 1 until photosWithHash.size) {
           val candidate = photosWithHash[j]
           if (candidate.canonicalId in visited) continue
-          val hashA = anchor.dHash!!
-          val hashB = candidate.dHash!!
           if (anchor.blake3Hex != null && anchor.blake3Hex == candidate.blake3Hex) continue
-          if (PerceptualHash.hammingDistance(hashA, hashB) <= 6) {
+          if (PerceptualHash.hammingDistance(anchor.dHash!!, candidate.dHash!!) <= 6) {
             cluster.add(candidate)
           }
         }
@@ -267,7 +263,7 @@ object DiskPrismAnalyzer {
             id = "similar_$idx",
             category = CleanCategory.SIMILAR_PHOTOS,
             title = "${cluster.size} visually similar photos",
-            reason = "Perceptual dHash distance ≤ 6. Visually similar images are NOT byte-identical — compare side by side before choosing.",
+            reason = "Perceptual dHash distance ≤ 6. Visually similar images are NOT exact duplicates — compare side by side before choosing.",
             items = cluster,
             potentialSavingsBytes = 0L,
             exploratoryBytes = clusterExploratory,
@@ -316,80 +312,243 @@ object DiskPrismAnalyzer {
     return ScanResultSummary(
       lastScanMs = nowMs,
       scopeLabel = scopeLabel,
+      scopeSignature = scopeSignature,
+      scanMode = scanMode,
       scannedFileCount = uniqueFiles.size,
       totalAccessibleBytes = totalAccessibleBytes,
       skippedCount = skippedCount,
       aliasDeduplicatedCount = aliasDeduplicatedCount,
       confirmedDuplicateSavingsBytes = confirmedDuplicateBytes,
+      distinctFiles = uniqueFiles,
       findings = rankedFindings,
       breakdown = breakdown,
-      rootTreemap = buildTreemap(uniqueFiles),
+      rootTreemap = buildGroupedTreemap(uniqueFiles, MapGrouping.FOLDER, nowMs),
       wasInterrupted = wasInterrupted
     )
   }
 
   /**
-   * Builds a hierarchical folder treemap from accessible scanned files.
+   * Builds a hierarchical treemap grouped by Folder, Type, or Age.
+   * Small files beyond top N are rolled up into an expandable "Other" group so map totals
+   * ALWAYS match list totals exactly at every level.
    */
-  fun buildTreemap(files: List<ScannedFile>): TreemapNode {
-    val folderMap = LinkedHashMap<String, MutableList<ScannedFile>>()
-    for (file in files) {
-      if (!file.isSizeKnown || file.sizeBytes <= 0L) continue
-      val key = file.relativeFolder.trim('/').ifEmpty { "Root" }
-      folderMap.getOrPut(key) { mutableListOf() }.add(file)
+  fun buildGroupedTreemap(
+    files: List<ScannedFile>,
+    grouping: MapGrouping,
+    nowMs: Long = System.currentTimeMillis()
+  ): TreemapNode {
+    val sized = files.filter { it.isSizeKnown && it.sizeBytes > 0L }
+    if (sized.isEmpty()) {
+      return TreemapNode(
+        id = "root",
+        name = "Scanned files",
+        path = "/",
+        sizeBytes = 0L,
+        fileCount = 0,
+        isDirectory = true
+      )
     }
 
-    val children = folderMap.entries.map { (folderPath, items) ->
-      val leafNodes = items
-        .sortedByDescending { it.sizeBytes }
-        .take(40)
-        .map { f ->
-          TreemapNode(
-            id = "f_${f.canonicalId}",
-            name = f.displayName,
-            path = "$folderPath/${f.displayName}",
-            sizeBytes = f.sizeBytes,
-            fileCount = 1,
-            isDirectory = false
-          )
-        }
+    val grouped: Map<String, List<ScannedFile>> = when (grouping) {
+      MapGrouping.FOLDER -> sized.groupBy { it.relativeFolder.trim('/').ifEmpty { "Root" } }
+      MapGrouping.TYPE -> sized.groupBy { it.mediaTypeBucket.label }
+      MapGrouping.AGE -> sized.groupBy { ageBucketLabel(it.lastModifiedMs, nowMs) }
+    }
+
+    val allGroupNodes = grouped.entries.map { (groupKey, items) ->
+      val sorted = items.sortedByDescending { it.sizeBytes }
+      val topLeaves = sorted.take(16).map { f ->
+        TreemapNode(
+          id = "f_${f.canonicalId}",
+          name = f.displayName,
+          path = "${f.relativeFolder}/${f.displayName}",
+          sizeBytes = f.sizeBytes,
+          fileCount = 1,
+          isDirectory = false,
+          bucket = f.mediaTypeBucket,
+          sampleUri = f.uriString
+        )
+      }
+      val tail = sorted.drop(16)
+      val childNodes = if (tail.isNotEmpty()) {
+        val otherNode = TreemapNode(
+          id = "other_${groupKey.hashCode()}",
+          name = "Other (${tail.size} files)",
+          path = "$groupKey/Other",
+          sizeBytes = tail.sumOf { it.sizeBytes },
+          fileCount = tail.size,
+          isDirectory = true,
+          bucket = dominantBucket(tail),
+          isOtherRollup = true,
+          children = tail.map { f ->
+            TreemapNode(
+              id = "f_${f.canonicalId}",
+              name = f.displayName,
+              path = "${f.relativeFolder}/${f.displayName}",
+              sizeBytes = f.sizeBytes,
+              fileCount = 1,
+              isDirectory = false,
+              bucket = f.mediaTypeBucket,
+              sampleUri = f.uriString
+            )
+          }
+        )
+        topLeaves + otherNode
+      } else {
+        topLeaves
+      }
+
       TreemapNode(
-        id = "d_$folderPath",
-        name = folderPath.substringAfterLast('/'),
-        path = folderPath,
+        id = "g_${grouping.name}_$groupKey",
+        name = if (grouping == MapGrouping.FOLDER) groupKey.substringAfterLast('/') else groupKey,
+        path = groupKey,
         sizeBytes = items.sumOf { it.sizeBytes },
         fileCount = items.size,
         isDirectory = true,
-        children = leafNodes
+        bucket = dominantBucket(items),
+        children = childNodes
       )
     }.sortedByDescending { it.sizeBytes }
 
+    val topGroups = allGroupNodes.take(9)
+    val overflowGroups = allGroupNodes.drop(9)
+    val rootChildren = if (overflowGroups.isNotEmpty()) {
+      topGroups + TreemapNode(
+        id = "root_other",
+        name = "Other (${overflowGroups.sumOf { it.fileCount }} files)",
+        path = "Other",
+        sizeBytes = overflowGroups.sumOf { it.sizeBytes },
+        fileCount = overflowGroups.sumOf { it.fileCount },
+        isDirectory = true,
+        bucket = MediaTypeBucket.OTHER,
+        isOtherRollup = true,
+        children = overflowGroups
+      )
+    } else {
+      topGroups
+    }
+
     return TreemapNode(
       id = "root",
-      name = "Accessible storage",
+      name = "Scanned files",
       path = "/",
-      sizeBytes = children.sumOf { it.sizeBytes },
-      fileCount = files.size,
+      sizeBytes = rootChildren.sumOf { it.sizeBytes },
+      fileCount = sized.size,
       isDirectory = true,
-      children = children
+      children = rootChildren
     )
   }
 
+  private fun dominantBucket(items: List<ScannedFile>): MediaTypeBucket =
+    items.groupBy { it.mediaTypeBucket }
+      .maxByOrNull { (_, list) -> list.sumOf { it.sizeBytes } }
+      ?.key ?: MediaTypeBucket.OTHER
+
+  private fun ageBucketLabel(lastModifiedMs: Long, nowMs: Long): String {
+    if (lastModifiedMs <= 0L) return "Unknown date"
+    val days = TimeUnit.MILLISECONDS.toDays((nowMs - lastModifiedMs).coerceAtLeast(0L))
+    return when {
+      days <= 30 -> "Last 30 days"
+      days <= 90 -> "31–90 days"
+      days <= 365 -> "3–12 months"
+      else -> "Over 1 year"
+    }
+  }
+
   /**
-   * Separate synthetic metadata benchmark (default 100,000 rows).
-   * Reports real measured timing and heap delta — never invents numbers.
+   * Ranks review opportunities against an optional free-space goal (e.g., 5 GB)
+   * without auto-selecting anything.
    */
+  fun evaluateFreeSpaceGoal(summary: ScanResultSummary, goalGb: Int): FreeSpaceGoalSummary {
+    val goalBytes = goalGb.coerceAtLeast(1).toLong() * 1_000_000_000L
+    val seenCanonical = mutableSetOf<String>()
+    var availableReviewBytes = 0L
+
+    for (group in summary.findings) {
+      if (group.category == CleanCategory.APP_CACHE) {
+        availableReviewBytes += group.potentialSavingsBytes
+        continue
+      }
+      if (group.category == CleanCategory.EXACT_DUPLICATES) {
+        for (item in group.items) {
+          if (item.uriString != group.retainedUri && seenCanonical.add(item.canonicalId)) {
+            availableReviewBytes += item.sizeBytes
+          }
+        }
+      } else {
+        for (item in group.items) {
+          if (seenCanonical.add(item.canonicalId)) {
+            availableReviewBytes += item.sizeBytes
+          }
+        }
+      }
+    }
+
+    val meets = availableReviewBytes >= goalBytes
+    val ranked = summary.findings
+      .filter { it.potentialSavingsBytes > 0L || it.exploratoryBytes > 0L }
+      .sortedByDescending { max(it.potentialSavingsBytes, it.exploratoryBytes) }
+
+    val msg = if (meets) {
+      "Goal of ${goalGb} GB is reachable across ${ranked.size} reviewable group(s). Nothing is selected automatically."
+    } else {
+      "Goal is ${goalGb} GB, but only ${ByteFormat.format(availableReviewBytes)} is available in accessible reviewable items."
+    }
+
+    return FreeSpaceGoalSummary(
+      goalBytes = goalBytes,
+      availableReviewBytes = availableReviewBytes,
+      confirmedDuplicateBytes = summary.confirmedDuplicateSavingsBytes,
+      meetsGoal = meets,
+      message = msg,
+      rankedSuggestions = ranked
+    )
+  }
+
+  fun toSnapshot(summary: ScanResultSummary, volumeIds: Set<String>): ScanSnapshot {
+    val byBucket = summary.distinctFiles
+      .filter { it.isSizeKnown && it.sizeBytes > 0L }
+      .groupBy { it.mediaTypeBucket.name }
+      .mapValues { (_, list) -> list.sumOf { it.sizeBytes } }
+    val byFolder = summary.distinctFiles
+      .filter { it.isSizeKnown && it.sizeBytes > 0L }
+      .groupBy { it.relativeFolder.trim('/').ifEmpty { "Root" } }
+      .mapValues { (_, list) -> list.sumOf { it.sizeBytes } }
+    return ScanSnapshot(
+      id = "snap_${summary.lastScanMs}",
+      timestampMs = summary.lastScanMs,
+      scopeSignature = summary.scopeSignature,
+      scopeLabel = summary.scopeLabel,
+      totalAccessibleBytes = summary.totalAccessibleBytes,
+      fileCount = summary.scannedFileCount,
+      bytesByBucket = byBucket,
+      folderBytes = byFolder,
+      activeVolumeIds = volumeIds
+    )
+  }
+
+  fun largestFindingSentence(summary: ScanResultSummary): String {
+    val topDup = summary.findings.firstOrNull { it.category == CleanCategory.EXACT_DUPLICATES }
+    if (topDup != null) {
+      return "Largest verified saving: ${ByteFormat.format(summary.confirmedDuplicateSavingsBytes)} in exact duplicates."
+    }
+    val topFolder = summary.rootTreemap.children.firstOrNull()
+    return if (topFolder != null) {
+      "Largest accessible region: ${topFolder.name} (${ByteFormat.format(topFolder.sizeBytes)} across ${topFolder.fileCount} files)."
+    } else {
+      "No accessible files found in the selected scope."
+    }
+  }
+
   fun runSyntheticBenchmark(rowCount: Int = 100_000): BenchmarkResult {
     val runtime = Runtime.getRuntime()
     val heapBefore = (runtime.totalMemory() - runtime.freeMemory()) / 1024L
     val startNs = System.nanoTime()
 
-    // Synthetic deterministic metadata rows (size + synthetic bucket hash)
     val sizeBuckets = HashMap<Long, MutableList<String>>(rowCount / 2)
     val folders = arrayOf("DCIM/Camera", "Download", "Documents", "Movies", "Pictures/Screenshots")
     for (i in 0 until rowCount) {
       val size = if (i % 10 == 0) {
-        // Intentional duplicate size groups
         ((i % 500) + 1).toLong() * 4_096L
       } else {
         (i.toLong() + 1L) * 1_024L
@@ -405,7 +564,6 @@ object DiskPrismAnalyzer {
     val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
     val heapAfter = (runtime.totalMemory() - runtime.freeMemory()) / 1024L
 
-    // Measure cancellation flag check latency
     val cancelStartNs = System.nanoTime()
     val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
     for (i in 0 until 1_000) {
