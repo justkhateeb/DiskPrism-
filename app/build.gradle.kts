@@ -25,6 +25,7 @@ android {
     versionCode = 1
     versionName = if (isReadOnlyReviewBuild) "0.1.0-review" else "0.1.0-alpha"
     buildConfigField("boolean", "READ_ONLY_REVIEW", isReadOnlyReviewBuild.toString())
+    manifestPlaceholders["appLabel"] = if (isReadOnlyReviewBuild) "DiskPrism Review" else "DiskPrism"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

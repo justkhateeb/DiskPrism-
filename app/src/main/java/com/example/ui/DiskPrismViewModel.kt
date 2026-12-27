@@ -445,7 +445,11 @@ class DiskPrismViewModel(application: Application) : AndroidViewModel(applicatio
 
   fun onSafFolderPicked(uri: Uri?) {
     if (uri == null) return
-    val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+    val flags = if (BuildConfig.READ_ONLY_REVIEW) {
+      Intent.FLAG_GRANT_READ_URI_PERMISSION
+    } else {
+      Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+    }
     runCatching {
       getApplication<Application>().contentResolver.takePersistableUriPermission(uri, flags)
     }.onFailure {
@@ -459,7 +463,11 @@ class DiskPrismViewModel(application: Application) : AndroidViewModel(applicatio
     _uiState.update {
       it.copy(
         selectedSafTreeUris = (it.selectedSafTreeUris + uri).distinctBy { u -> u.toString() },
-        statusMessage = "Folder added to scan scope."
+        statusMessage = if (BuildConfig.READ_ONLY_REVIEW) {
+          "Folder added to read-only scan scope."
+        } else {
+          "Folder added to scan scope."
+        }
       )
     }
     refreshEnvironment()

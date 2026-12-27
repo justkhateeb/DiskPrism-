@@ -1,0 +1,112 @@
+name: Android Native Rust BLAKE3 (Manual)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-native-rust-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-verify-rust:
+    name: Build Rust cdylib (arm64-v8a & x86_64) & Verify 16 KB Alignment
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      RUST_VERSION: '1.85.0'
+      CARGO_NDK_VERSION: '3.5.4'
+      ANDROID_NDK_VERSION: '28.0.13004108'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 21 (Temurin)
+        uses: actions/setup-java@3a4f6e1af504cf6a31855fa899c6aa5355ba6c12 # v4.7.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: Set up Android SDK & pinned NDK
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
+
+      - name: Install pinned NDK and build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platform-tools" "platforms;android-37" "build-tools;36.0.0" "ndk;${ANDROID_NDK_VERSION}"
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Install pinned Rust toolchain & cargo-ndk
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain "${RUST_VERSION}" --profile minimal
+          source "$HOME/.cargo/env"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          rustup component add rustfmt clippy
+          rustup target add aarch64-linux-android x86_64-linux-android
+          cargo install cargo-ndk --version "${CARGO_NDK_VERSION}" --locked
+
+      - name: Run Rust fmt, clippy, and host unit tests
+        working-directory: rust/diskprism_core
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo fmt -- --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+
+      - name: Compile arm64-v8a & x86_64 with 16 KB ELF alignment
+        working-directory: rust/diskprism_core
+        shell: bash
+        run: |
+          set -euo pipefail
+          RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" \
+            cargo ndk -t arm64-v8a -t x86_64 -o ../../app/src/main/jniLibs build --release
+          for so in ../../app/src/main/jniLibs/arm64-v8a/libdiskprism_core.so ../../app/src/main/jniLibs/x86_64/libdiskprism_core.so; do
+            echo "Inspecting $so"
+            readelf -l "$so" | grep LOAD
+          done
+
+      - name: Ensure ephemeral debug keystore exists
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -f debug.keystore ]]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 365 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Package APK with native libs and verify 16 KB zipalign + ELF headers
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
+          chmod +x scripts/verify_and_stage_review_apk.sh
+          zipalign -c -P 16 -v 4 app/build/outputs/apk/debug/app-debug.apk | tail -n 10
+          unzip -l app/build/outputs/apk/debug/app-debug.apk | grep 'libdiskprism_core\.so'
+
+      - name: Upload native build logs & alignment summary
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: DiskPrism-native-rust-reports-${{ github.run_id }}
+          path: |
+            app/src/main/jniLibs/
+          retention-days: 7
+          if-no-files-found: warn

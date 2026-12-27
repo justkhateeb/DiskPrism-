@@ -16,4 +16,14 @@
 local.properties
 .env
 debug.keystore
+debug.keystore.base64
 .android-preview/
+*.apk
+*.aab
+*.jks
+artifacts/baseline/
+artifacts/review/
+artifacts/mutation-test/
+artifacts/instrumentation/
+artifacts/staging/
+

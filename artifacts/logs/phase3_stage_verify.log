@@ -1,0 +1,24 @@
+=== Verifying APK with apksigner ===
+V2 Signer: certificate DN: CN=Android Debug, O=Android, C=US
+V2 Signer: certificate SHA-256 digest: aeeb48b89ed50ec7816121d7af39317d8901e8a9e1e821bd63bcc5962354e6c8
+V2 Signer: certificate SHA-1 digest: 422bdae33f6bfc0beb51d10edb27ed1f43f1e2ed
+V2 Signer: certificate MD5 digest: b98087c26656c01046a6134aa42d2800
+=== Verifying manifest & badging with aapt2 ===
+Package: com.novarqsoft.diskprism.review (expected: com.novarqsoft.diskprism.review)
+Label:   DiskPrism Review (expected: DiskPrism Review)
+Version: 0.1.0-review
+SDK:     min=30 target=37
+=== Verifying 16 KB zipalign ===
+=== Inspecting packaged native libraries ===
+lib/arm64-v8a/libandroidx.graphics.path.so: OK_16KB aligns=['0x4000', '0x4000', '0x4000']
+lib/armeabi-v7a/libandroidx.graphics.path.so: OK_16KB aligns=['0x4000', '0x4000', '0x4000']
+lib/x86/libandroidx.graphics.path.so: OK_16KB aligns=['0x4000', '0x4000', '0x4000']
+lib/x86_64/libandroidx.graphics.path.so: OK_16KB aligns=['0x4000', '0x4000', '0x4000']
+=== Staging allowlisted review bundle in artifacts/staging ===
+DiskPrism-read-only-review.apk: OK
+=== Verifying staged file allowlist ===
+BUILD-INFO.txt
+DiskPrism-read-only-review.apk
+INSTALL.md
+SHA256SUMS
+OK: Review bundle verified and staged at artifacts/staging

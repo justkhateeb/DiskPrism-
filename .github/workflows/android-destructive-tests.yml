@@ -1,0 +1,109 @@
+name: Android Destructive Tests (Manual Disposable Emulator Only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      api_level:
+        description: 'Android API level for disposable emulator'
+        required: true
+        default: '34'
+        type: choice
+        options:
+          - '30'
+          - '33'
+          - '34'
+          - '35'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-destructive-${{ github.workflow }}-${{ inputs.api_level }}
+  cancel-in-progress: true
+
+jobs:
+  destructive-emulator-test:
+    name: Destructive Tests (API ${{ inputs.api_level }} Disposable Emulator)
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+
+    steps:
+      - name: Check KVM virtualization before build
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -e /dev/kvm || ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+            echo "ERROR: /dev/kvm unavailable on this runner. Cannot run destructive emulator tests safely." >&2
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 21 (Temurin)
+        uses: actions/setup-java@3a4f6e1af504cf6a31855fa899c6aa5355ba6c12 # v4.7.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
+
+      - name: Ensure ephemeral debug keystore exists
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -f debug.keystore ]]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 365 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Install emulator image & boot fresh disposable emulator
+        shell: bash
+        env:
+          API_LEVEL: ${{ inputs.api_level }}
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses > /dev/null || true
+          IMG="system-images;android-${API_LEVEL};google_apis;x86_64"
+          sdkmanager "platform-tools" "emulator" "platforms;android-37" "build-tools;36.0.0" "$IMG"
+          echo "no" | avdmanager create avd -n diskprism_disposable -k "$IMG" --force
+          nohup emulator -avd diskprism_disposable -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -wipe-data > emulator.log 2>&1 &
+          adb wait-for-device
+          for i in $(seq 1 90); do
+            BOOT="$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')"
+            if [[ "$BOOT" == "1" ]]; then break; fi
+            sleep 2
+          done
+          DEVICES_COUNT="$(adb devices | awk 'NR>1 && $2=="device" {count++} END {print count+0}')"
+          SERIAL="$(adb devices | awk 'NR>1 && $2=="device" {print $1; exit}')"
+          if [[ "$DEVICES_COUNT" -ne 1 || "$SERIAL" != emulator-* ]]; then
+            echo "ERROR: Expected exactly one disposable emulator-* serial; got count=$DEVICES_COUNT serial='$SERIAL'. Refusing to run." >&2
+            exit 1
+          fi
+          chmod +x scripts/seed_disposable_fixtures.sh
+          scripts/seed_disposable_fixtures.sh seed "$SERIAL" > fixtures_before.sha256
+          ./gradlew --no-daemon :app:connectedDebugAndroidTest \
+            -Pandroid.testInstrumentationRunnerArguments.class=com.example.DiskPrismFixtureTest
+          adb -s "$SERIAL" emu kill || true
+
+      - name: Upload test reports ONLY (never upload mutation APK as review artifact)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: DiskPrism-destructive-reports-api${{ inputs.api_level }}-${{ github.run_id }}
+          path: |
+            app/build/reports/androidTests/connected/
+            emulator.log
+          retention-days: 7
+          if-no-files-found: warn

@@ -12,9 +12,11 @@
 | Variant | Path | Size | SHA-256 | Notes |
 |---|---|---|---|---|
 | Baseline (preserved) | `artifacts/baseline/app-debug.apk` | 61M | `9baec13c35c8b133c23c488403f29296f1daaa8fe82ec11b624c1d83e5ccd440` | Original pre-QA APK untouched |
-| **Read-only review APK** | `artifacts/review/DiskPrism-read-only-review.apk` | 61M | `6d4d22312273113e7943a5bc226ed856eb364a9c2685d654431b71b4e5be4257` | `com.novarqsoft.diskprism.review`, `BuildConfig.READ_ONLY_REVIEW=true`, mutations disabled at execution layer |
+| **Read-only review APK (Phase 3 staged)** | `artifacts/staging/DiskPrism-read-only-review.apk` | 63,148,888 B | `96cca6aca69c52e1f5f34497c44ec3260148603af48b39c0d6dc5842c176ef50` | `com.novarqsoft.diskprism.review`, launcher label **DiskPrism Review**, `0.1.0-review`, `READ_ONLY_REVIEW=true`, SAF write grants blocked |
 | Mutation-enabled test APK | `artifacts/mutation-test/DiskPrism-mutation-test.apk` | 62M | `e99658e774d5d1426c5c783682c4195b9d77bc3e88a23e1413afcd3390e3dbc0` | `com.novarqsoft.diskprism` — **disposable test media only** |
-| Instrumentation test APK | `artifacts/instrumentation/DiskPrism-debug-androidTest.apk` | 2.2M | `c45fe34d155ecb27dc14d1c28d9dace70a75f426941b628934e4cd42ada5a572` | Compiled cleanly; requires host emulator/device to execute |
+| Instrumentation test APK | `artifacts/instrumentation/DiskPrism-debug-androidTest.apk` | 2,286,522 B | `b8c8dddc2432d58a54ecdca85e857a359cadb147eb0dda4ea8cddff09a36da44` | Includes `DiskPrismReviewSmokeTest`, `DiskPrismFixtureTest`, `DiskPrismNativeOnlyTest` (compiled; host/CI emulator required) |
+
+See `docs/PHASE-3-RESULTS.md` for full Phase 3 reconciliation, GitHub Actions workflows (`.github/workflows/android-{review,destructive-tests,native-rust}.yml`), staging script verification, and owner install steps.
 
 ## Verification Logs & Results
 - **Unit & Robolectric tests** (`artifacts/logs/unit_tests_qa.log`): **26 tests, 0 failures, 0 errors, 0 skipped**

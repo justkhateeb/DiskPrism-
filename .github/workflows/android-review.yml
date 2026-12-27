@@ -1,0 +1,278 @@
+name: Android Review Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches-ignore:
+      - main
+    paths:
+      - 'app/**'
+      - 'gradle/**'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle.properties'
+      - 'scripts/verify_and_stage_review_apk.sh'
+      - '.github/workflows/android-review.yml'
+  pull_request:
+    paths:
+      - 'app/**'
+      - 'gradle/**'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle.properties'
+      - 'scripts/verify_and_stage_review_apk.sh'
+      - '.github/workflows/android-review.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-review-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-review-apk:
+    name: Build & Verify Read-Only Review APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+      artifact_name: ${{ steps.meta.outputs.artifact_name }}
+      apk_sha256: ${{ steps.meta.outputs.apk_sha256 }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 21 (Temurin)
+        uses: actions/setup-java@3a4f6e1af504cf6a31855fa899c6aa5355ba6c12 # v4.7.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
+
+      - name: Install pinned Android SDK packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platform-tools" "platforms;android-37" "build-tools;36.0.0"
+
+      - name: Ensure ephemeral debug keystore exists for clean checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -f debug.keystore ]]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 365 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Verify Gradle wrapper executable bit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f gradle/wrapper/gradle-wrapper.jar
+          test -x gradlew || chmod +x gradlew
+          ./gradlew --version
+
+      - name: Run unit tests, acceptance tests, Robolectric UI tests, and lint
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          total = failed = skipped = errors = 0
+          for f in sorted(glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml")):
+              r = ET.parse(f).getroot()
+              t = int(r.attrib["tests"])
+              fa = int(r.attrib["failures"])
+              sk = int(r.attrib["skipped"])
+              er = int(r.attrib["errors"])
+              total += t; failed += fa; skipped += sk; errors += er
+              print(f"{r.attrib['name']}: tests={t} failures={fa} errors={er} skipped={sk}")
+          print(f"TOTAL_UNIT_TESTS={total} FAILURES={failed} ERRORS={errors} SKIPPED={skipped}")
+          if total < 26:
+              raise SystemExit(f"Test count dropped below historical baseline (26): got {total}")
+          if failed > 0 or errors > 0:
+              raise SystemExit("Unit tests failed")
+          PY
+
+      - name: Assemble read-only review APK (Kotlin fallback safe)
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon :app:assembleDebug -PreadOnlyReview=true
+
+      - name: Inspect final APK and stage allowlisted bundle
+        id: meta
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          chmod +x scripts/verify_and_stage_review_apk.sh
+          scripts/verify_and_stage_review_apk.sh \
+            "app/build/outputs/apk/debug/app-debug.apk" \
+            "artifacts/staging" \
+            "$SOURCE_SHA" \
+            "$RUN_ID"
+          SHORT_SHA="$(printf '%s' "$SOURCE_SHA" | cut -c1-7)"
+          ARTIFACT_NAME="DiskPrism-review-${SHORT_SHA}"
+          APK_SHA256="$(awk '{print $1}' artifacts/staging/SHA256SUMS)"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=${ARTIFACT_NAME}" >> "$GITHUB_OUTPUT"
+          echo "apk_sha256=${APK_SHA256}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload allowlisted read-only review bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.meta.outputs.artifact_name }}
+          path: |
+            artifacts/staging/DiskPrism-read-only-review.apk
+            artifacts/staging/SHA256SUMS
+            artifacts/staging/BUILD-INFO.txt
+            artifacts/staging/INSTALL.md
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload separate test & lint reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: DiskPrism-review-reports-${{ github.run_id }}
+          path: |
+            app/build/reports/tests/testDebugUnitTest/
+            app/build/reports/lint-results-debug.html
+            app/build/reports/lint-results-debug.xml
+          retention-days: 7
+          if-no-files-found: warn
+
+      - name: Publish download summary (distinct from emulator install status)
+        shell: bash
+        env:
+          SERVER_URL: ${{ github.server_url }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          ARTIFACT_NAME: ${{ steps.meta.outputs.artifact_name }}
+          APK_SHA256: ${{ steps.meta.outputs.apk_sha256 }}
+        run: |
+          set -euo pipefail
+          RUN_URL="${SERVER_URL}/${REPO}/actions/runs/${RUN_ID}"
+          {
+            echo "## DiskPrism Read-Only Review APK — Download Available"
+            echo ""
+            echo "- **Workflow Run**: ${RUN_URL}"
+            echo "- **Artifact Name**: \`${ARTIFACT_NAME}\` (GitHub sign-in required; expires in 7 days)"
+            echo "- **Package ID**: \`com.novarqsoft.diskprism.review\` (launcher label: **DiskPrism Review**)"
+            echo "- **APK SHA-256**: \`${APK_SHA256}\`"
+            echo "- **Status**: Download bundle verified and uploaded. Emulator installation is verified separately in the downstream job."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  verify-and-smoke-emulator:
+    name: Verify Downloaded APK on Fresh Emulator
+    needs: build-review-apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    continue-on-error: true
+
+    steps:
+      - name: Checkout scripts only
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Download exact uploaded review bundle
+        uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4.2.1
+        with:
+          name: ${{ needs.build-review-apk.outputs.artifact_name }}
+          path: downloaded-review
+
+      - name: Re-verify downloaded APK checksum
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ needs.build-review-apk.outputs.apk_sha256 }}
+        run: |
+          set -euo pipefail
+          (
+            cd downloaded-review
+            sha256sum -c SHA256SUMS
+          )
+          ACTUAL_SHA="$(awk '{print $1}' downloaded-review/SHA256SUMS)"
+          if [[ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]]; then
+            echo "ERROR: Downloaded checksum mismatch!" >&2
+            exit 1
+          fi
+          echo "Checksum verified: $ACTUAL_SHA"
+
+      - name: Check KVM virtualization support
+        id: kvm
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -e /dev/kvm && -r /dev/kvm && -w /dev/kvm ]]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+            echo "KVM acceleration available."
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "WARNING: /dev/kvm unavailable on this runner; emulator install marked Blocked."
+            echo "Emulator install: **Blocked** (no KVM acceleration on runner)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Set up Android SDK (emulator)
+        if: steps.kvm.outputs.available == 'true'
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
+
+      - name: Boot fresh API 34 emulator, seed fixtures, install exact review APK, and verify unchanged hashes
+        if: steps.kvm.outputs.available == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platform-tools" "emulator" "system-images;android-34;google_apis;x86_64"
+          echo "no" | avdmanager create avd -n diskprism_review_avd -k "system-images;android-34;google_apis;x86_64" --force
+          nohup emulator -avd diskprism_review_avd -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -wipe-data > emulator.log 2>&1 &
+          adb wait-for-device
+          for i in $(seq 1 90); do
+            BOOT="$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')"
+            if [[ "$BOOT" == "1" ]]; then break; fi
+            sleep 2
+          done
+          SERIAL="$(adb devices | awk 'NR>1 && $2=="device" {print $1; exit}')"
+          if [[ "$SERIAL" != emulator-* ]]; then
+            echo "ERROR: Refusing to run on non-emulator serial '$SERIAL'" >&2
+            exit 1
+          fi
+          chmod +x scripts/seed_disposable_fixtures.sh
+          scripts/seed_disposable_fixtures.sh seed "$SERIAL" > fixtures_before.sha256
+          adb -s "$SERIAL" install -r downloaded-review/DiskPrism-read-only-review.apk
+          # Launch read-only review APK (never rebuilt under another key)
+          adb -s "$SERIAL" shell am start -W -n com.novarqsoft.diskprism.review/com.example.MainActivity
+          sleep 4
+          adb -s "$SERIAL" exec-out screencap -p > review_overview_34.png
+          adb -s "$SERIAL" shell am force-stop com.novarqsoft.diskprism.review
+          scripts/seed_disposable_fixtures.sh verify "$SERIAL" fixtures_before.sha256
+          adb -s "$SERIAL" emu kill || true
+          echo "Emulator install & fixture integrity: **Passed** (emulated API 34, not physical Samsung hardware)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload emulator smoke screenshot if captured
+        if: steps.kvm.outputs.available == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: DiskPrism-review-emulator-screens-${{ github.run_id }}
+          path: review_overview_34.png
+          retention-days: 7
+          if-no-files-found: warn
