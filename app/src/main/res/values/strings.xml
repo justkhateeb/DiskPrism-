@@ -1,0 +1,30 @@
+<resources>
+    <string name="app_name">DiskPrism</string>
+    <string name="brand_maker">NovarqSoft</string>
+    <string name="tab_overview">Overview</string>
+    <string name="tab_clean">Clean</string>
+    <string name="tab_history">History</string>
+    <string name="cd_settings">Open settings</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_prism_logo">DiskPrism geometric prism mark</string>
+    <string name="action_deep_scan">Deep scan</string>
+    <string name="action_pick_folder">Pick folder</string>
+    <string name="action_pick_files">Pick files</string>
+    <string name="action_media_scan">Media scan</string>
+    <string name="action_pause">Pause</string>
+    <string name="action_resume">Resume</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_view_results">View results</string>
+    <string name="action_storage_settings">Android storage settings</string>
+    <string name="action_clear_index">Clear history &amp; index</string>
+    <string name="action_clear_cache">Clear DiskPrism cache</string>
+    <string name="action_protect_folder">Protect folder</string>
+    <string name="action_review_selection">Review selected</string>
+    <string name="action_restore">Restore</string>
+    <string name="action_run_benchmark">Run 100k benchmark</string>
+    <string name="disclaimer_accessible_only">Shows device volume totals from Android alongside files DiskPrism actually has permission to read. Other apps\' private caches are never accessible.</string>
+    <string name="disclaimer_duplicate_ref">Removing a duplicate copy can break an album or folder reference. At least one distinct copy is always kept.</string>
+    <string name="disclaimer_trash_space">Space may stay occupied until Android Trash is emptied.</string>
+    <string name="disclaimer_offline_only">100% offline. No internet permission, accounts, analytics, ads, or cloud processing.</string>
+    <string name="missing_assets_note">Using temporary text wordmark and geometric mark until official NovarqSoft assets are supplied.</string>
+</resources>

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Left prism facet -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,24 L29,76 L54,68 Z" />
+    <!-- Right prism facet (cobalt) -->
+    <path
+        android:fillColor="#4B8DF8"
+        android:pathData="M54,24 L79,76 L54,68 Z" />
+    <!-- Base facet (teal) -->
+    <path
+        android:fillColor="#2DD4BF"
+        android:pathData="M29,76 L54,68 L79,76 L54,84 Z" />
+</vector>

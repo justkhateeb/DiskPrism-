@@ -1,0 +1,6 @@
+{
+  "name": "DiskPrism",
+  "description": "Offline Android storage analyzer and deep cleaner by NovarqSoft with streaming BLAKE3 duplicate detection, MediaStore trash workflows, and zero-network privacy.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
